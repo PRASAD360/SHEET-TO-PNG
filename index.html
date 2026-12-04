@@ -21,7 +21,7 @@
   <img id="preview" alt="" style="display:none;" />
 
   <script>
-    // Dhyan rakhein: API Key dono double quotes (" ") ke andar honi chahiye
+    // Apni Google Sheets API Key yahan paste karein (double quotes ke andar):
     const API_KEY = "AIzaSyCcUooDjJiFsb1QzhcjBFoJKbkbVAx1ohE";
 
     const statusEl = document.getElementById("status");
@@ -42,8 +42,15 @@
     const gid = params.get("gid") || "";
     const range = params.get("range") || "A1:L39";
     const showGridlines = params.get("gridlines") === "true";
+
+    // Resolution parameter (?res=2 ya ?res=3, range 1 se 6)
+    const rawRes = parseFloat(params.get("res") || params.get("scale") || "2.5");
+    const dpr = Math.min(Math.max(isNaN(rawRes) ? 2.5 : rawRes, 1), 6);
+
+    // Dynamic filename cell parameter (?name_cell=A1 ya ?name_cell=OtherTab!B2)
+    const nameCell = (params.get("name_cell") || params.get("name_range") || "").trim();
     const rawName = params.get("name") || `${tab || "Sheet"}_${range.replace(":", "-")}`;
-    const fileName = rawName.toLowerCase().endsWith(".png") ? rawName : `${rawName}.png`;
+    let fileName = rawName.toLowerCase().endsWith(".png") ? rawName : `${rawName}.png`;
 
     function parseColor(c, fallback) {
       if (!c) return fallback;
@@ -130,7 +137,23 @@
 
         statusEl.textContent = `Step 2/3: "${tab}" (${range}) ka data aur format aa raha hai...`;
         const safeTab = `'${tab.replace(/'/g, "''")}'!${range}`;
-        const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?includeGridData=true&ranges=${encodeURIComponent(safeTab)}&key=${encodeURIComponent(API_KEY)}`;
+        let rangesQuery = `ranges=${encodeURIComponent(safeTab)}`;
+
+        // Agar name_cell diya gaya hai toh usi API call mein us cell ko bhi fetch karna
+        let safeNameRange = "";
+        if (nameCell) {
+          if (nameCell.includes("!")) {
+            const bangIdx = nameCell.indexOf("!");
+            const nTab = nameCell.slice(0, bangIdx).replace(/^'|'$/g, "");
+            const nRef = nameCell.slice(bangIdx + 1);
+            safeNameRange = `'${nTab.replace(/'/g, "''")}'!${nRef}`;
+          } else {
+            safeNameRange = `'${tab.replace(/'/g, "''")}'!${nameCell}`;
+          }
+          rangesQuery += `&ranges=${encodeURIComponent(safeNameRange)}`;
+        }
+
+        const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?includeGridData=true&${rangesQuery}&key=${encodeURIComponent(API_KEY)}`;
 
         const data = await fetchWithTimeout(url);
         if (data.error) throw new Error(data.error.message);
@@ -139,7 +162,30 @@
         const grid = sheetObj?.data?.[0];
         if (!grid) throw new Error("Selected range ka data nahi mila.");
 
-        statusEl.textContent = "Step 3/3: HD PNG image ban rahi hai...";
+        // Cell se dynamic PNG file name nikalna
+        if (safeNameRange) {
+          const nameGrid = data.sheets.length > 1
+            ? data.sheets[1]?.data?.[0]
+            : sheetObj?.data?.[1];
+
+          if (nameGrid?.rowData) {
+            const parts = [];
+            for (const r of nameGrid.rowData) {
+              for (const c of (r.values || [])) {
+                if (c?.formattedValue !== undefined && c?.formattedValue !== null) {
+                  const val = String(c.formattedValue).trim();
+                  if (val) parts.push(val);
+                }
+              }
+            }
+            if (parts.length > 0) {
+              const cleanCellName = parts.join("_").replace(/[\\/:*?"<>|]+/g, "_");
+              fileName = cleanCellName.toLowerCase().endsWith(".png") ? cleanCellName : `${cleanCellName}.png`;
+            }
+          }
+        }
+
+        statusEl.textContent = `Step 3/3: ${dpr}x HD PNG image ban rahi hai...`;
 
         const startRow = grid.startRow || 0;
         const startCol = grid.startColumn || 0;
@@ -182,7 +228,6 @@
           }
         });
 
-        const dpr = 2;
         const canvas = document.createElement("canvas");
         canvas.width = Math.ceil(totalW * dpr);
         canvas.height = Math.ceil(totalH * dpr);
@@ -319,11 +364,12 @@
             link.remove();
           };
 
+          // Manual button bhi rahega aur auto-download bhi trigger hoga
           dlBtn.style.display = "inline-block";
           dlBtn.onclick = triggerDownload;
-          triggerDownload();
+          requestAnimationFrame(() => setTimeout(triggerDownload, 120));
 
-          statusEl.textContent = `Ready: ${fileName}`;
+          statusEl.textContent = `Downloaded: ${fileName} (${dpr}x resolution)`;
         }, "image/png");
       } catch (err) {
         showError(err.name === "AbortError" ? "Request timeout (15s) - internet ya API key check karein." : err.message);
