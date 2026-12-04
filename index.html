@@ -43,9 +43,19 @@
     const range = params.get("range") || "A1:L39";
     const showGridlines = params.get("gridlines") === "true";
 
-    // Resolution parameter (?res=2 ya ?res=3, range 1 se 6)
-    const rawRes = parseFloat(params.get("res") || params.get("scale") || "2.5");
-    const dpr = Math.min(Math.max(isNaN(rawRes) ? 2.5 : rawRes, 1), 6);
+    // Resolution & <100KB Ultra-Low mode
+    const resParam = (params.get("res") || params.get("scale") || "2.5").toLowerCase().trim();
+    const isUltraLow = resParam === "ultralow" || resParam === "ultra_low" || resParam === "low";
+    const customMaxKb = parseFloat(params.get("max_kb") || "0");
+    const targetMaxKb = isUltraLow ? (customMaxKb > 0 ? customMaxKb : 95) : customMaxKb;
+
+    let dpr = 2.5;
+    if (isUltraLow) {
+      dpr = 0.85;
+    } else {
+      const parsed = parseFloat(resParam);
+      dpr = Math.min(Math.max(isNaN(parsed) ? 2.5 : parsed, 0.3), 6);
+    }
 
     // Dynamic filename cell parameter (?name_cell=A1 ya ?name_cell=OtherTab!B2)
     const nameCell = (params.get("name_cell") || params.get("name_range") || "").trim();
@@ -112,6 +122,63 @@
       }
     }
 
+    function canvasToBlob(canvas) {
+      return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    }
+
+    // PNG size ko dramatically kam karne ke liye color quantization
+    function quantizeCanvas(canvas, step = 24) {
+      const ctx = canvas.getContext("2d");
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        for (let c = 0; c < 3; c++) {
+          const v = d[i + c];
+          if (v >= 242) d[i + c] = 255;
+          else if (v <= 14) d[i + c] = 0;
+          else d[i + c] = Math.min(255, Math.round(v / step) * step);
+        }
+        d[i + 3] = 255;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    async function buildOptimizedBlob(baseCanvas) {
+      let workCanvas = baseCanvas;
+      const useQuantize = isUltraLow || targetMaxKb > 0;
+
+      if (useQuantize) {
+        quantizeCanvas(workCanvas, 24);
+      }
+
+      let blob = await canvasToBlob(workCanvas);
+      if (!blob) throw new Error("PNG blob nahi ban paaya.");
+
+      // Agar targetMaxKb set hai (jaise 95 KB), toh size limit ke andar aane tak auto-scale karein
+      let attempts = 0;
+      while (targetMaxKb > 0 && blob.size > targetMaxKb * 1024 && attempts < 8 && workCanvas.width > 240) {
+        attempts++;
+        const nextW = Math.round(workCanvas.width * 0.82);
+        const nextH = Math.round(workCanvas.height * 0.82);
+        const scaled = document.createElement("canvas");
+        scaled.width = nextW;
+        scaled.height = nextH;
+        const sCtx = scaled.getContext("2d");
+        sCtx.imageSmoothingEnabled = true;
+        sCtx.imageSmoothingQuality = "medium";
+        sCtx.drawImage(workCanvas, 0, 0, nextW, nextH);
+
+        if (useQuantize) {
+          quantizeCanvas(scaled, 28);
+        }
+
+        workCanvas = scaled;
+        blob = await canvasToBlob(workCanvas);
+      }
+
+      return blob;
+    }
+
     async function renderFormattedSheet() {
       if (!sheetId) {
         showError("URL mein ?id=SHEET_ID missing hai.");
@@ -139,7 +206,6 @@
         const safeTab = `'${tab.replace(/'/g, "''")}'!${range}`;
         let rangesQuery = `ranges=${encodeURIComponent(safeTab)}`;
 
-        // Agar name_cell diya gaya hai toh usi API call mein us cell ko bhi fetch karna
         let safeNameRange = "";
         if (nameCell) {
           if (nameCell.includes("!")) {
@@ -162,7 +228,6 @@
         const grid = sheetObj?.data?.[0];
         if (!grid) throw new Error("Selected range ka data nahi mila.");
 
-        // Cell se dynamic PNG file name nikalna
         if (safeNameRange) {
           const nameGrid = data.sheets.length > 1
             ? data.sheets[1]?.data?.[0]
@@ -185,7 +250,9 @@
           }
         }
 
-        statusEl.textContent = `Step 3/3: ${dpr}x HD PNG image ban rahi hai...`;
+        statusEl.textContent = isUltraLow
+          ? "Step 3/3: Ultra Low (<100KB) PNG ban rahi hai..."
+          : `Step 3/3: ${dpr}x PNG image ban rahi hai...`;
 
         const startRow = grid.startRow || 0;
         const startCol = grid.startColumn || 0;
@@ -345,32 +412,29 @@
           }
         }
 
-        canvas.toBlob((blob) => {
-          if (!blob) {
-            showError("PNG blob nahi ban paaya.");
-            return;
-          }
-          const downloadUrl = URL.createObjectURL(blob);
-          const preview = document.getElementById("preview");
-          preview.src = downloadUrl;
-          preview.style.display = "block";
+        const blob = await buildOptimizedBlob(canvas);
+        const sizeKb = (blob.size / 1024).toFixed(1);
+        const downloadUrl = URL.createObjectURL(blob);
 
-          const triggerDownload = () => {
-            const link = document.createElement("a");
-            link.href = downloadUrl;
-            link.download = fileName;
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-          };
+        const preview = document.getElementById("preview");
+        preview.src = downloadUrl;
+        preview.style.display = "block";
 
-          // Manual button bhi rahega aur auto-download bhi trigger hoga
-          dlBtn.style.display = "inline-block";
-          dlBtn.onclick = triggerDownload;
-          requestAnimationFrame(() => setTimeout(triggerDownload, 120));
+        const triggerDownload = () => {
+          const link = document.createElement("a");
+          link.href = downloadUrl;
+          link.download = fileName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+        };
 
-          statusEl.textContent = `Downloaded: ${fileName} (${dpr}x resolution)`;
-        }, "image/png");
+        dlBtn.style.display = "inline-block";
+        dlBtn.onclick = triggerDownload;
+        requestAnimationFrame(() => setTimeout(triggerDownload, 120));
+
+        const modeLabel = isUltraLow ? "Ultra Low <100KB" : `${dpr}x`;
+        statusEl.textContent = `Downloaded: ${fileName} (${sizeKb} KB | ${modeLabel})`;
       } catch (err) {
         showError(err.name === "AbortError" ? "Request timeout (15s) - internet ya API key check karein." : err.message);
       }
