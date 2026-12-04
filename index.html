@@ -2,126 +2,175 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Sheet Range to PNG</title>
+  <title>Formatted Sheet to PNG</title>
   <style>
-    body { font-family: system-ui, sans-serif; padding: 24px; color: #1f2937; }
-    #status { font-size: 16px; margin-bottom: 12px; }
-    canvas { max-width: 100%; border: 1px solid #e5e7eb; display: none; }
+    body { font-family: system-ui, sans-serif; padding: 24px; color: #111827; background: #f9fafb; }
+    #status { font-size: 16px; font-weight: 500; margin-bottom: 16px; }
+    img { max-width: 100%; border: 1px solid #d1d5db; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
   </style>
 </head>
 <body>
-  <div id="status">PNG generate ho rahi hai...</div>
-  <canvas id="canvas"></canvas>
+  <div id="status">Sheet formatting load ho rahi hai...</div>
+  <img id="preview" alt="" style="display:none;" />
 
   <script>
+    const API_KEY = "AIzaSyCcUooDjJiFsb1QzhcjBFoJKbkbVAx1ohE";
+
     const params = new URLSearchParams(window.location.search);
     const sheetId = params.get("id");
-    const tab = params.get("tab") || "Sheet1";
-    const range = params.get("range") || "A1:D10";
-    const rawName = params.get("name") || `${tab}_${range.replace(":", "-")}`;
+    let tab = params.get("tab") || "";
+    const gid = params.get("gid") || "";
+    const range = params.get("range") || "A1:L39";
+    const showGridlines = params.get("gridlines") === "true";
+    const rawName = params.get("name") || `${tab || "Sheet"}_${range.replace(":", "-")}`;
     const fileName = rawName.toLowerCase().endsWith(".png") ? rawName : `${rawName}.png`;
 
     const statusEl = document.getElementById("status");
 
-    if (!sheetId) {
-      statusEl.textContent = "Error: URL mein ?id=SHEET_ID missing hai.";
-    } else {
-      const script = document.createElement("script");
-      script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=responseHandler:renderPNG&headers=0&sheet=${encodeURIComponent(tab)}&range=${encodeURIComponent(range)}`;
-      script.onerror = () => {
-        statusEl.textContent = "Error: Sheet load nahi hui. Check karein ki Sheet 'Anyone with the link' par hai.";
-      };
-      document.body.appendChild(script);
+    function parseColor(c, fallback) {
+      if (!c) return fallback;
+      const r = Math.round((c.red || 0) * 255);
+      const g = Math.round((c.green || 0) * 255);
+      const b = Math.round((c.blue || 0) * 255);
+      return `rgb(${r}, ${g}, ${b})`;
     }
 
-    function renderPNG(res) {
-      if (!res || res.status !== "ok" || !res.table || !res.table.rows) {
-        statusEl.textContent = "Error: Data nahi mila. Sheet ID, Tab Name ya Range check karein.";
+    function getBorderWidth(style) {
+      if (style === "SOLID_MEDIUM") return 2;
+      if (style === "SOLID_THICK" || style === "DOUBLE") return 3;
+      return 1;
+    }
+
+    function drawBorderSide(ctx, border, x1, y1, x2, y2) {
+      if (!border || !border.style || border.style === "NONE") return;
+      ctx.save();
+      ctx.strokeStyle = parseColor(border.colorStyle?.rgbColor || border.color, "#000000");
+      ctx.lineWidth = getBorderWidth(border.style);
+      if (border.style === "DASHED") ctx.setLineDash([5, 3]);
+      else if (border.style === "DOTTED") ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function wrapTextLines(ctx, text, maxWidth, shouldWrap) {
+      const paragraphs = String(text).split("\n");
+      if (!shouldWrap) return paragraphs;
+      const lines = [];
+      for (const para of paragraphs) {
+        const words = para.split(" ");
+        let current = "";
+        for (const word of words) {
+          const test = current ? current + " " + word : word;
+          if (ctx.measureText(test).width <= maxWidth || !current) {
+            current = test;
+          } else {
+            lines.push(current);
+            current = word;
+          }
+        }
+        lines.push(current);
+      }
+      return lines;
+    }
+
+    async function renderFormattedSheet() {
+      if (!sheetId) {
+        statusEl.textContent = "Error: URL mein ?id=SHEET_ID missing hai.";
         return;
       }
 
-      const rows = res.table.rows.map(r =>
-        (r.c || []).map(cell => {
-          if (!cell) return "";
-          if (cell.f !== undefined && cell.f !== null) return String(cell.f);
-          if (cell.v !== undefined && cell.v !== null) return String(cell.v);
-          return "";
-        })
-      );
-
-      if (rows.length === 0) {
-        statusEl.textContent = "Error: Selected range khaali hai.";
-        return;
-      }
-
-      const colCount = Math.max(...rows.map(r => r.length));
-      const scale = 2; // HD clarity ke liye 2x resolution
-      const padX = 14;
-      const rowHeight = 34;
-      const font = "13px Arial, sans-serif";
-      const boldFont = "bold 13px Arial, sans-serif";
-
-      const canvas = document.getElementById("canvas");
-      const ctx = canvas.getContext("2d");
-
-      // Har column ki width auto-calculate karna
-      const colWidths = new Array(colCount).fill(60);
-      rows.forEach((row, rIdx) => {
-        ctx.font = rIdx === 0 ? boldFont : font;
-        for (let c = 0; c < colCount; c++) {
-          const text = row[c] || "";
-          const w = ctx.measureText(text).width + padX * 2;
-          if (w > colWidths[c]) colWidths[c] = Math.min(w, 320);
-        }
-      });
-
-      const totalWidth = colWidths.reduce((a, b) => a + b, 0);
-      const totalHeight = rows.length * rowHeight;
-
-      canvas.width = totalWidth * scale;
-      canvas.height = totalHeight * scale;
-      ctx.scale(scale, scale);
-
-      // White background
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, totalWidth, totalHeight);
-
-      // Table rows aur borders draw karna
-      rows.forEach((row, rIdx) => {
-        const y = rIdx * rowHeight;
-        if (rIdx === 0) {
-          ctx.fillStyle = "#f3f4f6";
-          ctx.fillRect(0, y, totalWidth, rowHeight);
+      try {
+        if (!tab) {
+          const metaRes = await fetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)&key=${encodeURIComponent(API_KEY)}`
+          );
+          const metaJson = await metaRes.json();
+          if (metaJson.error) throw new Error(metaJson.error.message);
+          const sheets = metaJson.sheets || [];
+          const matched = gid ? sheets.find(s => String(s.properties.sheetId) === String(gid)) : sheets[0];
+          if (!matched) throw new Error("Tab nahi mila.");
+          tab = matched.properties.title;
         }
 
-        let x = 0;
-        for (let c = 0; c < colCount; c++) {
-          const w = colWidths[c];
-          ctx.strokeStyle = "#d1d5db";
-          ctx.lineWidth = 1;
-          ctx.strokeRect(x, y, w, rowHeight);
+        const safeTab = `'${tab.replace(/'/g, "''")}'!${range}`;
+        const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?includeGridData=true&ranges=${encodeURIComponent(safeTab)}&key=${encodeURIComponent(API_KEY)}`;
 
-          ctx.fillStyle = "#111827";
-          ctx.font = rIdx === 0 ? boldFont : font;
-          ctx.textBaseline = "middle";
-          ctx.fillText(row[c] || "", x + padX, y + rowHeight / 2, w - padX * 2);
+        const res = await fetch(url);
+        const data = await res.json();
+        if (data.error) throw new Error(data.error.message);
 
-          x += w;
-        }
-      });
+        const sheetObj = data.sheets[0];
+        const grid = sheetObj.data[0];
+        const startRow = grid.startRow || 0;
+        const startCol = grid.startColumn || 0;
 
-      canvas.style.display = "block";
+        const rowMeta = grid.rowMetadata || [];
+        const colMeta = grid.columnMetadata || [];
+        const rowData = grid.rowData || [];
 
-      // PNG file download trigger karna
-      canvas.toBlob((blob) => {
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        statusEl.textContent = `Downloaded: ${fileName}`;
-      }, "image/png");
-    }
-  </script>
-</body>
-</html>
+        const numRows = rowMeta.length || rowData.length;
+        const numCols = colMeta.length || Math.max(...rowData.map(r => (r.values || []).length), 1);
+
+        const colWidths = Array.from({ length: numCols }, (_, i) => colMeta[i]?.pixelSize || 100);
+        const rowHeights = Array.from({ length: numRows }, (_, i) => rowMeta[i]?.pixelSize || 21);
+
+        const colX = [0];
+        for (let c = 0; c < numCols; c++) colX.push(colX[c] + colWidths[c]);
+
+        const rowY = [0];
+        for (let r = 0; r < numRows; r++) rowY.push(rowY[r] + rowHeights[r]);
+
+        const totalW = colX[numCols];
+        const totalH = rowY[numRows];
+
+        const merges = (sheetObj.merges || []).map(m => ({
+          r1: m.startRowIndex - startRow,
+          r2: m.endRowIndex - startRow,
+          c1: m.startColumnIndex - startCol,
+          c2: m.endColumnIndex - startCol
+        })).filter(m => m.r2 > 0 && m.r1 < numRows && m.c2 > 0 && m.c1 < numCols);
+
+        const mergeMap = new Map();
+        merges.forEach((m, idx) => {
+          for (let r = Math.max(0, m.r1); r < Math.min(numRows, m.r2); r++) {
+            for (let c = Math.max(0, m.c1); c < Math.min(numCols, m.c2); c++) {
+              mergeMap.set(`${r},${c}`, { ...m, idx, isOrigin: r === m.r1 && c === m.c1 });
+            }
+          }
+        });
+
+        const dpr = 2.5;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(totalW * dpr);
+        canvas.height = Math.ceil(totalH * dpr);
+        const ctx = canvas.getContext("2d");
+        ctx.scale(dpr, dpr);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, totalW, totalH);
+
+        for (let r = 0; r < numRows; r++) {
+          const vals = rowData[r]?.values || [];
+          for (let c = 0; c < numCols; c++) {
+            const merge = mergeMap.get(`${r},${c}`);
+            if (merge && !merge.isOrigin) continue;
+
+            const cell = vals[c] || {};
+            const ef = cell.effectiveFormat || {};
+            const bg = parseColor(ef.backgroundColorStyle?.rgbColor || ef.backgroundColor, "#ffffff");
+
+            const rEnd = merge ? Math.min(numRows, merge.r2) : r + 1;
+            const cEnd = merge ? Math.min(numCols, merge.c2) : c + 1;
+            const x = colX[c], y = rowY[r];
+            const w = colX[cEnd] - x, h = rowY[rEnd] - y;
+
+            ctx.fillStyle = bg;
+            ctx.fillRect(x, y, w, h);
+
+            if (showGridlines) {
+              ctx.strokeStyle = "#e5e7eb";
+              ctx.lineWidth = 0.75;
+              ctx.strokeRect(x, y, w, h
