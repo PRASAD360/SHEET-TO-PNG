@@ -81,7 +81,7 @@ Use this formula in any Google Sheet cell to generate clickable export links aut
    - Go to **APIs & Services → Credentials → + Create Credentials → API key**.
    - *(Recommended)* Restrict the key under **API restrictions** to `Google Sheets API` and under **Website restrictions** to `https://YOUR_USERNAME.github.io/*`.
 3. **Add API Key to `index.html`:**
-   - Paste your key into `const API_KEY = "YOUR_API_KEY";` inside `index.html`.
+   - Paste your key into `<meta name="api-key" content="YOUR_API_KEY">` at line 6 of `index.html`.
 4. **Share Your Google Sheet:**
    - Click **Share** on your Google Sheet and set general access to **Anyone with the link (Viewer)**.
 5. **Deploy on GitHub Pages:**
