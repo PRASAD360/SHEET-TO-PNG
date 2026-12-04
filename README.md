@@ -1,18 +1,22 @@
-# Sheet to PNG
+# Google Drive & Sheet Exporter (PNG / JPG / JPEG / PDF)
 
-Convert any Google Sheets cell range into a formatted PNG image directly through a dynamic URL—hosted 100% on GitHub Pages with zero backend servers.
+Convert **Google Sheets**, **Google Docs**, **Google Slides**, **Google Drawings**, **Drive PDFs**, and **Drive Images** into **PNG**, **JPG**, **JPEG**, or **PDF** directly through a dynamic URL—hosted 100% on GitHub Pages with zero backend servers.
 
-**Base URL:** `https://prasad360.github.io/SHEET-TO-PNG/`
+**Live Tool URL:** `https://prasad360.github.io/SHEET-TO-PNG/`
 
 ---
 
-## Features
+## Supported Google Drive File Types
 
-- **Full Sheet Formatting:** Preserves background colors, cell borders (solid, medium, thick, dashed, dotted), font styles (bold, italic, underline, strikethrough, size, family), text alignments, text wrapping, merged cells, and exact column widths/row heights.
-- **Dynamic URL Controls:** Change Spreadsheet ID, Tab Name or GID, Cell Range, Resolution, and Output Filename directly in the URL.
-- **Ultra-Low Mode (`<100 KB`):** Pass `res=ultralow` to automatically quantize colors and scale dimensions so the downloaded PNG stays strictly under **100 KB**.
-- **Dynamic Cell-Based Filenames:** Automatically name the downloaded PNG from the value of a specific cell or range in your sheet using `name_cell`.
-- **Auto-Download + Preview:** Displays a live preview on the page, triggers an automatic download, and provides a manual **Download PNG** button.
+Simply pass `?id=FILE_ID`—the tool automatically detects the file type via Google Drive API:
+
+| Drive File Type | Supported Outputs | Supported Controls |
+| :--- | :--- | :--- |
+| **Google Sheets** | `png`, `jpg`, `jpeg`, `pdf` | `tab`, `gid`, `range`, `name_cell`, `zoom` / `res`, `size` (KB) |
+| **Google Docs** | `png`, `jpg`, `jpeg`, `pdf` | `page`, `zoom` / `res`, `size` (KB), `name` |
+| **Google Slides & Drawings** | `png`, `jpg`, `jpeg`, `pdf` | `page`, `zoom` / `res`, `size` (KB), `name` |
+| **Drive PDF Files** | `png`, `jpg`, `jpeg`, `pdf` | `page`, `zoom` / `res`, `size` (KB), `name` |
+| **Drive Images (`PNG`, `JPG`, `WEBP`)** | `png`, `jpg`, `jpeg`, `pdf` | `zoom` / `res`, `size` (KB), `name` |
 
 ---
 
@@ -20,59 +24,63 @@ Convert any Google Sheets cell range into a formatted PNG image directly through
 
 | Parameter | Required | Default | Description |
 | :--- | :---: | :--- | :--- |
-| `id` | Yes | — | Google Spreadsheet ID (found between `/d/` and `/edit` in your sheet URL). |
-| `tab` | No* | First tab | Exact name of the worksheet tab (e.g., `Sheet1`). |
-| `gid` | No* | `0` | Numeric tab ID from the URL (`#gid=...`). Used if `tab` is not provided. |
-| `range` | No | `A1:L39` | Cell range to capture (e.g., `A1:H25`). |
-| `res` | No | `2.5` | Resolution scale from `0.3` to `6`, or `ultralow` for `<100 KB` compressed output. |
-| `max_kb` | No | — | Custom maximum file size target in KB (e.g., `80`). |
-| `name_cell` | No | — | Cell or range to read the PNG filename from (e.g., `A1`, `A1:B1`, or `OtherTab!B2`). |
-| `name` | No | `Tab_Range` | Static fallback filename if `name_cell` is omitted or empty. |
-| `gridlines` | No | `false` | Set to `true` to show faint default spreadsheet gridlines. |
+| `id` | Yes | — | Google Drive File ID or Spreadsheet ID (`/d/FILE_ID/...`). |
+| `format` | No | `png` | Output file format: `png`, `jpg`, `jpeg`, or `pdf`. |
+| `tab` | No | First tab | *(Google Sheets only)* Worksheet tab name (e.g., `QUARY`). |
+| `gid` | No | `0` | *(Google Sheets only)* Numeric tab ID (`#gid=...`). Used if `tab` is omitted. |
+| `range` | No | `A1:L39` | *(Google Sheets only)* Cell range to capture (e.g., `A1:L39`). |
+| `page` | No | `1` | *(Docs, Slides, Drawings, PDFs)* Page or slide number to export. |
+| `zoom` | No* | `2.5` | Scale multiplier (`0.25` to `6`, e.g., `zoom=2.5`). |
+| `res` | No* | — | Exact pixel dimensions (`WidthxHeight`, e.g., `res=1000x900`). |
+| `size` | No | — | Target nearest file size in **KB** (e.g., `size=100`). |
+| `name_cell` | No | — | *(Google Sheets only)* Cell or range to read the filename from (e.g., `A1`). |
+| `name` | No | Drive Title | Custom output filename (extension is added automatically). |
+| `fit` | No | `contain` | When using `res=`: `contain` (preserves aspect ratio) or `stretch`. |
+| `gridlines` | No | `false` | *(Google Sheets only)* Set to `true` to show default gridlines. |
 
-*\*If neither `tab` nor `gid` is passed, the first tab of the spreadsheet is exported.*
-
----
-
-## Usage Examples
-
-### 1. Standard HD Export (with Tab Name)
-```text
-[https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&tab=Sheet1&range=A1:L39&res=2.5&name=Report_01](https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&tab=Sheet1&range=A1:L39&res=2.5&name=Report_01)
-```
-
-### 2. Ultra-Low Size (`<100 KB`) + Dynamic Filename from Cell `A1`
-```text
-[https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&gid=2112637115&range=A1:L39&res=ultralow&name_cell=A1](https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&gid=2112637115&range=A1:L39&res=ultralow&name_cell=A1)
-```
-
-### 3. High-Resolution Print Export (Custom Max KB)
-```text
-[https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&tab=Invoice&range=B2:G30&res=4&name_cell=Invoice!C3](https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&tab=Invoice&range=B2:G30&res=4&name_cell=Invoice!C3)
-```
+*\*Mutual Exclusivity Rule: Use either `zoom=` OR `res=` in a single URL, not both together.*
 
 ---
 
-## Generate Dynamic Links Inside Google Sheets
+## Ready-to-Use Examples
 
-Use this formula inside any cell to generate clickable PNG download links dynamically:
+### 1. Google Sheet Range → Nearest `100 KB` PNG (Dynamic Name from Cell `A1`)
+```text
+[https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&tab=QUARY&range=A1:L39&format=png&size=100&name_cell=A1](https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&tab=QUARY&range=A1:L39&format=png&size=100&name_cell=A1)
+```
 
-```excel
-="[https://prasad360.github.io/SHEET-TO-PNG/?id=](https://prasad360.github.io/SHEET-TO-PNG/?id=)" & A1 & "&tab=" & ENCODEURL(B1) & "&range=" & C1 & "&res=ultralow&name_cell=D1"
+### 2. Google Sheet Range → Exact `1000×900` JPG (`~100 KB`)
+```text
+[https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&tab=QUARY&range=A1:L39&format=jpg&res=1000x900&size=100&name_cell=A1](https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_SHEET_ID&tab=QUARY&range=A1:L39&format=jpg&res=1000x900&size=100&name_cell=A1)
+```
+
+### 3. Google Doc or Slide → Page 1 as Compressed PDF (`~100 KB`)
+```text
+[https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_DOC_OR_SLIDE_ID&page=1&format=pdf&size=100](https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_DOC_OR_SLIDE_ID&page=1&format=pdf&size=100)
+```
+
+### 4. Drive PDF → Page 2 as HD PNG
+```text
+[https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_PDF_FILE_ID&page=2&format=png&zoom=2.5](https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_PDF_FILE_ID&page=2&format=png&zoom=2.5)
+```
+
+### 5. Drive Image → Resize to `800×600` JPEG under `80 KB`
+```text
+[https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_IMAGE_FILE_ID&format=jpeg&res=800x600&size=80](https://prasad360.github.io/SHEET-TO-PNG/?id=YOUR_IMAGE_FILE_ID&format=jpeg&res=800x600&size=80)
 ```
 
 ---
 
-## Setup & Self-Hosting
+## Setup Guide
 
-1. **Enable Google Sheets API:**
-   - Open [Google Cloud Console](https://console.cloud.google.com/), select or create a project, and enable **Google Sheets API** from **APIs & Services → Library**.
-2. **Create an API Key:**
-   - Go to **APIs & Services → Credentials → + Create Credentials → API key**.
-   - *(Recommended)* Restrict the key under **API restrictions** to `Google Sheets API` and under **Website restrictions** to `https://YOUR_USERNAME.github.io/*`.
-3. **Configure `index.html`:**
-   - Paste your API key into the `API_KEY` constant at the top of the `<script>` tag in `index.html`.
-4. **Share Your Google Sheet:**
-   - Click **Share** on your Google Sheet and set general access to **Anyone with the link (Viewer)**.
-5. **Deploy on GitHub Pages:**
-   - Go to your repository **Settings → Pages**, select **Deploy from a branch** (`main` / `/root`), and save.
+1. **Enable APIs in Google Cloud Console:**
+   - Open [Google Cloud Console](https://console.cloud.google.com/), select your project, and enable both **Google Sheets API** and **Google Drive API** under **APIs & Services → Library**.
+2. **Configure API Key:**
+   - Go to **APIs & Services → Credentials**, create or edit your API key, and ensure both **Google Sheets API** and **Google Drive API** are permitted.
+   - *(Recommended)* Restrict website usage to `https://YOUR_USERNAME.github.io/*`.
+3. **Add Key to `index.html`:**
+   - Paste your API key into `const API_KEY = "YOUR_API_KEY";` in `index.html`.
+4. **File Permissions:**
+   - Set sharing on your Google Sheet, Doc, Slide, PDF, or Image to **Anyone with the link (Viewer)**.
+5. **Host on GitHub Pages:**
+   - Enable GitHub Pages from **Settings → Pages** (`main` branch / `/root`).
