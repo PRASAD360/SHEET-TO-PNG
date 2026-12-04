@@ -42,22 +42,17 @@
     const gid = params.get("gid") || "";
     const range = params.get("range") || "A1:L39";
     const showGridlines = params.get("gridlines") === "true";
+    const fitMode = (params.get("fit") || "contain").toLowerCase(); // contain | stretch
 
-    // Resolution & <100KB Ultra-Low mode
-    const resParam = (params.get("res") || params.get("scale") || "2.5").toLowerCase().trim();
-    const isUltraLow = resParam === "ultralow" || resParam === "ultra_low" || resParam === "low";
-    const customMaxKb = parseFloat(params.get("max_kb") || "0");
-    const targetMaxKb = isUltraLow ? (customMaxKb > 0 ? customMaxKb : 95) : customMaxKb;
+    // Zoom aur Resolution (Width x Height) parameters
+    const zoomParam = (params.get("zoom") || "").trim();
+    const resParam = (params.get("res") || params.get("resolution") || "").trim();
 
-    let dpr = 2.5;
-    if (isUltraLow) {
-      dpr = 0.85;
-    } else {
-      const parsed = parseFloat(resParam);
-      dpr = Math.min(Math.max(isNaN(parsed) ? 2.5 : parsed, 0.3), 6);
-    }
+    // Max File Size in KB (?size=100)
+    const rawSizeKb = parseFloat(params.get("size") || params.get("kb") || params.get("max_kb") || "0");
+    const targetMaxKb = !isNaN(rawSizeKb) && rawSizeKb > 0 ? rawSizeKb : 0;
 
-    // Dynamic filename cell parameter (?name_cell=A1 ya ?name_cell=OtherTab!B2)
+    // Dynamic filename (?name_cell=A1 ya ?name=Report)
     const nameCell = (params.get("name_cell") || params.get("name_range") || "").trim();
     const rawName = params.get("name") || `${tab || "Sheet"}_${range.replace(":", "-")}`;
     let fileName = rawName.toLowerCase().endsWith(".png") ? rawName : `${rawName}.png`;
@@ -126,16 +121,15 @@
       return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
     }
 
-    // PNG size ko dramatically kam karne ke liye color quantization
-    function quantizeCanvas(canvas, step = 24) {
+    function quantizeCanvas(canvas, step = 20) {
       const ctx = canvas.getContext("2d");
       const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
       const d = imgData.data;
       for (let i = 0; i < d.length; i += 4) {
         for (let c = 0; c < 3; c++) {
           const v = d[i + c];
-          if (v >= 242) d[i + c] = 255;
-          else if (v <= 14) d[i + c] = 0;
+          if (v >= 244) d[i + c] = 255;
+          else if (v <= 12) d[i + c] = 0;
           else d[i + c] = Math.min(255, Math.round(v / step) * step);
         }
         d[i + 3] = 255;
@@ -143,43 +137,96 @@
       ctx.putImageData(imgData, 0, 0);
     }
 
-    async function buildOptimizedBlob(baseCanvas) {
-      let workCanvas = baseCanvas;
-      const useQuantize = isUltraLow || targetMaxKb > 0;
+    function applyExactResolution(sourceCanvas, reqWidth, reqHeight) {
+      const outCanvas = document.createElement("canvas");
+      outCanvas.width = reqWidth;
+      outCanvas.height = reqHeight;
+      const oCtx = outCanvas.getContext("2d");
+      oCtx.fillStyle = "#ffffff";
+      oCtx.fillRect(0, 0, reqWidth, reqHeight);
+      oCtx.imageSmoothingEnabled = true;
+      oCtx.imageSmoothingQuality = "high";
 
-      if (useQuantize) {
-        quantizeCanvas(workCanvas, 24);
+      if (fitMode === "stretch") {
+        oCtx.drawImage(sourceCanvas, 0, 0, reqWidth, reqHeight);
+      } else {
+        const ratio = Math.min(reqWidth / sourceCanvas.width, reqHeight / sourceCanvas.height);
+        const drawW = Math.round(sourceCanvas.width * ratio);
+        const drawH = Math.round(sourceCanvas.height * ratio);
+        const offsetX = Math.floor((reqWidth - drawW) / 2);
+        const offsetY = Math.floor((reqHeight - drawH) / 2);
+        oCtx.drawImage(sourceCanvas, offsetX, offsetY, drawW, drawH);
       }
 
+      return outCanvas;
+    }
+
+    async function buildFinalBlob(baseCanvas) {
+      let workCanvas = baseCanvas;
       let blob = await canvasToBlob(workCanvas);
       if (!blob) throw new Error("PNG blob nahi ban paaya.");
 
-      // Agar targetMaxKb set hai (jaise 95 KB), toh size limit ke andar aane tak auto-scale karein
-      let attempts = 0;
-      while (targetMaxKb > 0 && blob.size > targetMaxKb * 1024 && attempts < 8 && workCanvas.width > 240) {
-        attempts++;
-        const nextW = Math.round(workCanvas.width * 0.82);
-        const nextH = Math.round(workCanvas.height * 0.82);
-        const scaled = document.createElement("canvas");
-        scaled.width = nextW;
-        scaled.height = nextH;
-        const sCtx = scaled.getContext("2d");
-        sCtx.imageSmoothingEnabled = true;
-        sCtx.imageSmoothingQuality = "medium";
-        sCtx.drawImage(workCanvas, 0, 0, nextW, nextH);
-
-        if (useQuantize) {
-          quantizeCanvas(scaled, 28);
-        }
-
-        workCanvas = scaled;
+      if (targetMaxKb > 0 && blob.size > targetMaxKb * 1024) {
+        quantizeCanvas(workCanvas, 20);
         blob = await canvasToBlob(workCanvas);
+
+        let attempts = 0;
+        while (blob.size > targetMaxKb * 1024 && attempts < 10 && workCanvas.width > 120) {
+          attempts++;
+          const nextW = Math.round(workCanvas.width * 0.84);
+          const nextH = Math.round(workCanvas.height * 0.84);
+          const scaled = document.createElement("canvas");
+          scaled.width = nextW;
+          scaled.height = nextH;
+          const sCtx = scaled.getContext("2d");
+          sCtx.imageSmoothingEnabled = true;
+          sCtx.imageSmoothingQuality = "medium";
+          sCtx.drawImage(workCanvas, 0, 0, nextW, nextH);
+
+          quantizeCanvas(scaled, 24);
+          workCanvas = scaled;
+          blob = await canvasToBlob(workCanvas);
+        }
       }
 
-      return blob;
+      return { blob, finalW: workCanvas.width, finalH: workCanvas.height };
     }
 
     async function renderFormattedSheet() {
+      // Mutual exclusivity check: Ek samay mein sirf zoom YA res
+      if (zoomParam && resParam) {
+        showError("Ek samay mein sirf ek hi use karein — ya toh 'zoom=' (jaise zoom=2.5) ya phir 'res=' (jaise res=1000x900), dono ek saath nahi.");
+        return;
+      }
+
+      let mode = "zoom";
+      let reqZoom = 2.5;
+      let reqWidth = 0;
+      let reqHeight = 0;
+
+      if (zoomParam) {
+        const z = parseFloat(zoomParam);
+        if (isNaN(z) || /[xX*×]/.test(zoomParam) || z < 0.3 || z > 6) {
+          showError("Galat zoom value. 'zoom=' mein 0.3 se 6 tak number daalein (jaise zoom=2.5). Width×Height ke liye 'res=1000x900' use karein.");
+          return;
+        }
+        mode = "zoom";
+        reqZoom = z;
+      } else if (resParam) {
+        const dimMatch = resParam.match(/^(\d+)\s*[xX*×]\s*(\d+)$/);
+        if (!dimMatch) {
+          showError("Galat res format. 'res=' mein Width×Height daalein (jaise res=1000x900). Zoom ke liye 'zoom=2.5' use karein.");
+          return;
+        }
+        reqWidth = parseInt(dimMatch[1], 10);
+        reqHeight = parseInt(dimMatch[2], 10);
+        if (reqWidth < 50 || reqWidth > 8000 || reqHeight < 50 || reqHeight > 8000) {
+          showError("Width aur Height 50 se 8000 pixels ke beech honi chahiye.");
+          return;
+        }
+        mode = "res";
+      }
+
       if (!sheetId) {
         showError("URL mein ?id=SHEET_ID missing hai.");
         return;
@@ -250,9 +297,7 @@
           }
         }
 
-        statusEl.textContent = isUltraLow
-          ? "Step 3/3: Ultra Low (<100KB) PNG ban rahi hai..."
-          : `Step 3/3: ${dpr}x PNG image ban rahi hai...`;
+        statusEl.textContent = "Step 3/3: PNG image render ho rahi hai...";
 
         const startRow = grid.startRow || 0;
         const startCol = grid.startColumn || 0;
@@ -279,6 +324,13 @@
         const totalW = colX[numCols];
         const totalH = rowY[numRows];
 
+        let baseScale = reqZoom;
+        if (mode === "res") {
+          const neededW = reqWidth / totalW;
+          const neededH = reqHeight / totalH;
+          baseScale = Math.min(Math.max(neededW, neededH, 1.5), 4);
+        }
+
         const merges = (sheetObj.merges || []).map(m => ({
           r1: m.startRowIndex - startRow,
           r2: m.endRowIndex - startRow,
@@ -296,10 +348,10 @@
         });
 
         const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil(totalW * dpr);
-        canvas.height = Math.ceil(totalH * dpr);
+        canvas.width = Math.ceil(totalW * baseScale);
+        canvas.height = Math.ceil(totalH * baseScale);
         const ctx = canvas.getContext("2d");
-        ctx.scale(dpr, dpr);
+        ctx.scale(baseScale, baseScale);
 
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, totalW, totalH);
@@ -412,7 +464,11 @@
           }
         }
 
-        const blob = await buildOptimizedBlob(canvas);
+        const processedCanvas = mode === "res"
+          ? applyExactResolution(canvas, reqWidth, reqHeight)
+          : canvas;
+
+        const { blob, finalW, finalH } = await buildFinalBlob(processedCanvas);
         const sizeKb = (blob.size / 1024).toFixed(1);
         const downloadUrl = URL.createObjectURL(blob);
 
@@ -433,8 +489,9 @@
         dlBtn.onclick = triggerDownload;
         requestAnimationFrame(() => setTimeout(triggerDownload, 120));
 
-        const modeLabel = isUltraLow ? "Ultra Low <100KB" : `${dpr}x`;
-        statusEl.textContent = `Downloaded: ${fileName} (${sizeKb} KB | ${modeLabel})`;
+        const modeTag = mode === "zoom" ? `Zoom ${reqZoom}x` : "Exact Res";
+        const limitTag = targetMaxKb > 0 ? ` / Max ${targetMaxKb} KB` : "";
+        statusEl.textContent = `Downloaded: ${fileName} (${finalW}×${finalH} px | ${modeTag} | ${sizeKb} KB${limitTag})`;
       } catch (err) {
         showError(err.name === "AbortError" ? "Request timeout (15s) - internet ya API key check karein." : err.message);
       }
