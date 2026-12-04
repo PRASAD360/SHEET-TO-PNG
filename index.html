@@ -491,4 +491,105 @@
                 let low = 0.25, high = 1.0;
                 for (let i = 0; i < 8; i++) {
                   const mid = (low + high) / 2;
-                  const scaled = resizeCanvas(
+                  const scaled = resizeCanvas(exactCanvas, reqWidth * mid, reqHeight * mid);
+                  const qScaled = cloneAndQuantize(scaled, 20);
+                  const b = await canvasToBlob(qScaled);
+                  recordCandidate(b, qScaled.width, qScaled.height);
+                  if (Math.abs(b.size - targetBytes) <= targetBytes * 0.04) break;
+                  if (b.size > targetBytes) high = mid;
+                  else low = mid;
+                }
+              }
+            }
+          } else {
+            // Binary Search (0.25x se 6.0x) taaki exact targetKb ke nearest PNG mile
+            let low = 0.25;
+            let high = mode === "zoom" ? Math.max(reqZoom, 0.5) : 6.0;
+
+            // Agar user ne zoom diya aur us par size targetKb se chhota hai, toh upar bhi search karein
+            if (mode === "zoom") {
+              const testC = drawSheetAtScale(reqZoom);
+              const testB = await canvasToBlob(testC);
+              recordCandidate(testB, testC.width, testC.height);
+              if (testB.size < targetBytes) {
+                low = reqZoom;
+                high = 6.0;
+              }
+            }
+
+            for (let i = 0; i < 9; i++) {
+              const mid = Number(((low + high) / 2).toFixed(3));
+              const c = drawSheetAtScale(mid);
+              const b = await canvasToBlob(c);
+              recordCandidate(b, c.width, c.height);
+
+              if (Math.abs(b.size - targetBytes) <= targetBytes * 0.03) break;
+              if (b.size > targetBytes) high = mid;
+              else low = mid;
+            }
+
+            // Agar sabse chhote scale (0.25x) par bhi targetKb se bada hai toh quantization apply karein
+            if (best && best.blob.size > targetBytes * 1.08) {
+              const smallCanvas = drawSheetAtScale(0.25);
+              for (const qStep of [16, 28, 44]) {
+                const qC = cloneAndQuantize(smallCanvas, qStep);
+                const qB = await canvasToBlob(qC);
+                recordCandidate(qB, qC.width, qC.height);
+              }
+            }
+          }
+
+          finalBlob = best.blob;
+          finalW = best.w;
+          finalH = best.h;
+        } else {
+          // Bina size limit ke normal zoom ya exact res render
+          if (mode === "res") {
+            const baseScale = Math.min(Math.max(reqWidth / totalW, reqHeight / totalH, 1.5), 4);
+            const rawCanvas = drawSheetAtScale(baseScale);
+            const exactCanvas = applyExactResolution(rawCanvas, reqWidth, reqHeight);
+            finalBlob = await canvasToBlob(exactCanvas);
+            finalW = exactCanvas.width;
+            finalH = exactCanvas.height;
+          } else {
+            const canvas = drawSheetAtScale(reqZoom);
+            finalBlob = await canvasToBlob(canvas);
+            finalW = canvas.width;
+            finalH = canvas.height;
+          }
+        }
+
+        if (!finalBlob) throw new Error("PNG blob nahi ban paaya.");
+
+        const sizeKb = (finalBlob.size / 1024).toFixed(1);
+        const downloadUrl = URL.createObjectURL(finalBlob);
+
+        const preview = document.getElementById("preview");
+        preview.src = downloadUrl;
+        preview.style.display = "block";
+
+        const triggerDownload = () => {
+          const link = document.createElement("a");
+          link.href = downloadUrl;
+          link.download = fileName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+        };
+
+        dlBtn.style.display = "inline-block";
+        dlBtn.onclick = triggerDownload;
+        requestAnimationFrame(() => setTimeout(triggerDownload, 120));
+
+        const targetTag = targetKb > 0 ? ` / Target ~${targetKb} KB` : "";
+        const modeTag = mode === "res" ? "Exact Res" : (mode === "zoom" ? `Zoom ${reqZoom}x` : "Auto Scale");
+        statusEl.textContent = `Downloaded: ${fileName} (${finalW}×${finalH} px | ${modeTag} | ${sizeKb} KB${targetTag})`;
+      } catch (err) {
+        showError(err.name === "AbortError" ? "Request timeout (15s) - internet ya API key check karein." : err.message);
+      }
+    }
+
+    renderFormattedSheet();
+  </script>
+</body>
+</html>
