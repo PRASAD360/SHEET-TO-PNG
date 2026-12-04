@@ -5,16 +5,36 @@
   <title>Formatted Sheet to PNG</title>
   <style>
     body { font-family: system-ui, sans-serif; padding: 24px; color: #111827; background: #f9fafb; }
-    #status { font-size: 16px; font-weight: 500; margin-bottom: 16px; }
+    .bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+    #status { font-size: 15px; font-weight: 500; }
+    #status.err { color: #dc2626; }
+    #dlBtn { display: none; padding: 8px 16px; background: #2563eb; color: #fff; border: none; border-radius: 6px; font-size: 14px; font-weight: 600; cursor: pointer; }
+    #dlBtn:hover { background: #1d4ed8; }
     img { max-width: 100%; border: 1px solid #d1d5db; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
   </style>
 </head>
 <body>
-  <div id="status">Sheet formatting load ho rahi hai...</div>
+  <div class="bar">
+    <div id="status">Step 1/3: Page start ho raha hai...</div>
+    <button id="dlBtn">Download PNG</button>
+  </div>
   <img id="preview" alt="" style="display:none;" />
 
   <script>
+    // Dhyan rakhein: API Key dono double quotes (" ") ke andar honi chahiye
     const API_KEY = "AIzaSyCcUooDjJiFsb1QzhcjBFoJKbkbVAx1ohE";
+
+    const statusEl = document.getElementById("status");
+    const dlBtn = document.getElementById("dlBtn");
+
+    function showError(msg) {
+      statusEl.className = "err";
+      statusEl.textContent = "Error: " + msg;
+    }
+
+    window.onerror = function (msg, url, line) {
+      showError(`${msg} (Line ${line})`);
+    };
 
     const params = new URLSearchParams(window.location.search);
     const sheetId = params.get("id");
@@ -24,8 +44,6 @@
     const showGridlines = params.get("gridlines") === "true";
     const rawName = params.get("name") || `${tab || "Sheet"}_${range.replace(":", "-")}`;
     const fileName = rawName.toLowerCase().endsWith(".png") ? rawName : `${rawName}.png`;
-
-    const statusEl = document.getElementById("status");
 
     function parseColor(c, fallback) {
       if (!c) return fallback;
@@ -76,43 +94,65 @@
       return lines;
     }
 
+    async function fetchWithTimeout(url, ms = 15000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ms);
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        return await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     async function renderFormattedSheet() {
       if (!sheetId) {
-        statusEl.textContent = "Error: URL mein ?id=SHEET_ID missing hai.";
+        showError("URL mein ?id=SHEET_ID missing hai.");
+        return;
+      }
+      if (!API_KEY || API_KEY.includes("YAHAN_APNI_API_KEY")) {
+        showError("Code mein apni Google Sheets API Key paste karein.");
         return;
       }
 
       try {
         if (!tab) {
-          const metaRes = await fetch(
+          statusEl.textContent = "Step 1/3: Tab ka naam dhunda ja raha hai...";
+          const metaJson = await fetchWithTimeout(
             `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)&key=${encodeURIComponent(API_KEY)}`
           );
-          const metaJson = await metaRes.json();
           if (metaJson.error) throw new Error(metaJson.error.message);
           const sheets = metaJson.sheets || [];
-          const matched = gid ? sheets.find(s => String(s.properties.sheetId) === String(gid)) : sheets[0];
-          if (!matched) throw new Error("Tab nahi mila.");
+          const matched = gid !== "" ? sheets.find(s => String(s.properties.sheetId) === String(gid)) : sheets[0];
+          if (!matched) throw new Error("Diya gaya GID sheet mein nahi mila.");
           tab = matched.properties.title;
         }
 
+        statusEl.textContent = `Step 2/3: "${tab}" (${range}) ka data aur format aa raha hai...`;
         const safeTab = `'${tab.replace(/'/g, "''")}'!${range}`;
         const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?includeGridData=true&ranges=${encodeURIComponent(safeTab)}&key=${encodeURIComponent(API_KEY)}`;
 
-        const res = await fetch(url);
-        const data = await res.json();
+        const data = await fetchWithTimeout(url);
         if (data.error) throw new Error(data.error.message);
 
-        const sheetObj = data.sheets[0];
-        const grid = sheetObj.data[0];
+        const sheetObj = data.sheets?.[0];
+        const grid = sheetObj?.data?.[0];
+        if (!grid) throw new Error("Selected range ka data nahi mila.");
+
+        statusEl.textContent = "Step 3/3: HD PNG image ban rahi hai...";
+
         const startRow = grid.startRow || 0;
         const startCol = grid.startColumn || 0;
-
         const rowMeta = grid.rowMetadata || [];
         const colMeta = grid.columnMetadata || [];
         const rowData = grid.rowData || [];
 
         const numRows = rowMeta.length || rowData.length;
         const numCols = colMeta.length || Math.max(...rowData.map(r => (r.values || []).length), 1);
+
+        if (numRows === 0 || numCols === 0) {
+          throw new Error("Range khaali hai.");
+        }
 
         const colWidths = Array.from({ length: numCols }, (_, i) => colMeta[i]?.pixelSize || 100);
         const rowHeights = Array.from({ length: numRows }, (_, i) => rowMeta[i]?.pixelSize || 21);
@@ -142,7 +182,7 @@
           }
         });
 
-        const dpr = 2.5;
+        const dpr = 2;
         const canvas = document.createElement("canvas");
         canvas.width = Math.ceil(totalW * dpr);
         canvas.height = Math.ceil(totalH * dpr);
@@ -173,4 +213,124 @@
             if (showGridlines) {
               ctx.strokeStyle = "#e5e7eb";
               ctx.lineWidth = 0.75;
-              ctx.strokeRect(x, y, w, h
+              ctx.strokeRect(x, y, w, h);
+            }
+          }
+        }
+
+        for (let r = 0; r < numRows; r++) {
+          const vals = rowData[r]?.values || [];
+          for (let c = 0; c < numCols; c++) {
+            const cell = vals[c] || {};
+            const borders = cell.effectiveFormat?.borders;
+            if (!borders) continue;
+
+            const merge = mergeMap.get(`${r},${c}`);
+            const x1 = colX[c], x2 = colX[c + 1];
+            const y1 = rowY[r], y2 = rowY[r + 1];
+
+            if (!merge || r === merge.r1) drawBorderSide(ctx, borders.top, x1, y1, x2, y1);
+            if (!merge || r === merge.r2 - 1) drawBorderSide(ctx, borders.bottom, x1, y2, x2, y2);
+            if (!merge || c === merge.c1) drawBorderSide(ctx, borders.left, x1, y1, x1, y2);
+            if (!merge || c === merge.c2 - 1) drawBorderSide(ctx, borders.right, x2, y1, x2, y2);
+          }
+        }
+
+        for (let r = 0; r < numRows; r++) {
+          const vals = rowData[r]?.values || [];
+          for (let c = 0; c < numCols; c++) {
+            const merge = mergeMap.get(`${r},${c}`);
+            if (merge && !merge.isOrigin) continue;
+
+            const cell = vals[c] || {};
+            const text = cell.formattedValue;
+            if (text === undefined || text === null || text === "") continue;
+
+            const ef = cell.effectiveFormat || {};
+            const tf = ef.textFormat || {};
+            const fontSizePx = Math.round((tf.fontSize || 10) * 1.333);
+            const fontFamily = tf.fontFamily || "Arial";
+            const fontStyle = `${tf.italic ? "italic " : ""}${tf.bold ? "bold " : ""}${fontSizePx}px "${fontFamily}", sans-serif`;
+            const textColor = parseColor(tf.foregroundColorStyle?.rgbColor || tf.foregroundColor, "#000000");
+
+            const rEnd = merge ? Math.min(numRows, merge.r2) : r + 1;
+            const cEnd = merge ? Math.min(numCols, merge.c2) : c + 1;
+            const x = colX[c], y = rowY[r];
+            const w = colX[cEnd] - x, h = rowY[rEnd] - y;
+
+            const hAlign = ef.horizontalAlignment || (cell.effectiveValue?.numberValue !== undefined ? "RIGHT" : "LEFT");
+            const vAlign = ef.verticalAlignment || "BOTTOM";
+            const shouldWrap = ef.wrapStrategy === "WRAP";
+            const padX = 5, padY = 3;
+
+            ctx.save();
+            if (ef.wrapStrategy !== "OVERFLOW_CELL") {
+              ctx.beginPath();
+              ctx.rect(x, y, w, h);
+              ctx.clip();
+            }
+
+            ctx.font = fontStyle;
+            ctx.fillStyle = textColor;
+
+            const lines = wrapTextLines(ctx, text, Math.max(10, w - padX * 2), shouldWrap);
+            const lineHeight = fontSizePx * 1.25;
+            const blockHeight = lines.length * lineHeight;
+
+            let startTextY;
+            if (vAlign === "TOP") startTextY = y + padY + fontSizePx * 0.85;
+            else if (vAlign === "MIDDLE") startTextY = y + (h - blockHeight) / 2 + fontSizePx * 0.85;
+            else startTextY = y + h - padY - blockHeight + fontSizePx * 0.85;
+
+            lines.forEach((line, idx) => {
+              const lineWidth = ctx.measureText(line).width;
+              let textX;
+              if (hAlign === "CENTER") textX = x + (w - lineWidth) / 2;
+              else if (hAlign === "RIGHT") textX = x + w - padX - lineWidth;
+              else textX = x + padX;
+
+              const drawY = startTextY + idx * lineHeight;
+              ctx.fillText(line, textX, drawY);
+
+              if (tf.underline) ctx.fillRect(textX, drawY + 2, lineWidth, 1);
+              if (tf.strikethrough) ctx.fillRect(textX, drawY - fontSizePx * 0.3, lineWidth, 1);
+            });
+
+            ctx.restore();
+          }
+        }
+
+        canvas.toBlob((blob) => {
+          if (!blob) {
+            showError("PNG blob nahi ban paaya.");
+            return;
+          }
+          const downloadUrl = URL.createObjectURL(blob);
+          const preview = document.getElementById("preview");
+          preview.src = downloadUrl;
+          preview.style.display = "block";
+
+          const triggerDownload = () => {
+            const link = document.createElement("a");
+            link.href = downloadUrl;
+            link.download = fileName;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+          };
+
+          dlBtn.style.display = "inline-block";
+          dlBtn.onclick = triggerDownload;
+          triggerDownload();
+
+          statusEl.textContent = `Ready: ${fileName}`;
+        }, "image/png");
+      } catch (err) {
+        showError(err.name === "AbortError" ? "Request timeout (15s) - internet ya API key check karein." : err.message);
+      }
+    }
+
+    renderFormattedSheet();
+  </script>
+</body>
+</html>
