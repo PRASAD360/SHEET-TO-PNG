@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Sheet Range to PNG</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 24px; color: #1f2937; }
+    #status { font-size: 16px; margin-bottom: 12px; }
+    canvas { max-width: 100%; border: 1px solid #e5e7eb; display: none; }
+  </style>
+</head>
+<body>
+  <div id="status">PNG generate ho rahi hai...</div>
+  <canvas id="canvas"></canvas>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const sheetId = params.get("id");
+    const tab = params.get("tab") || "Sheet1";
+    const range = params.get("range") || "A1:D10";
+    const rawName = params.get("name") || `${tab}_${range.replace(":", "-")}`;
+    const fileName = rawName.toLowerCase().endsWith(".png") ? rawName : `${rawName}.png`;
+
+    const statusEl = document.getElementById("status");
+
+    if (!sheetId) {
+      statusEl.textContent = "Error: URL mein ?id=SHEET_ID missing hai.";
+    } else {
+      const script = document.createElement("script");
+      script.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=responseHandler:renderPNG&headers=0&sheet=${encodeURIComponent(tab)}&range=${encodeURIComponent(range)}`;
+      script.onerror = () => {
+        statusEl.textContent = "Error: Sheet load nahi hui. Check karein ki Sheet 'Anyone with the link' par hai.";
+      };
+      document.body.appendChild(script);
+    }
+
+    function renderPNG(res) {
+      if (!res || res.status !== "ok" || !res.table || !res.table.rows) {
+        statusEl.textContent = "Error: Data nahi mila. Sheet ID, Tab Name ya Range check karein.";
+        return;
+      }
+
+      const rows = res.table.rows.map(r =>
+        (r.c || []).map(cell => {
+          if (!cell) return "";
+          if (cell.f !== undefined && cell.f !== null) return String(cell.f);
+          if (cell.v !== undefined && cell.v !== null) return String(cell.v);
+          return "";
+        })
+      );
+
+      if (rows.length === 0) {
+        statusEl.textContent = "Error: Selected range khaali hai.";
+        return;
+      }
+
+      const colCount = Math.max(...rows.map(r => r.length));
+      const scale = 2; // HD clarity ke liye 2x resolution
+      const padX = 14;
+      const rowHeight = 34;
+      const font = "13px Arial, sans-serif";
+      const boldFont = "bold 13px Arial, sans-serif";
+
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d");
+
+      // Har column ki width auto-calculate karna
+      const colWidths = new Array(colCount).fill(60);
+      rows.forEach((row, rIdx) => {
+        ctx.font = rIdx === 0 ? boldFont : font;
+        for (let c = 0; c < colCount; c++) {
+          const text = row[c] || "";
+          const w = ctx.measureText(text).width + padX * 2;
+          if (w > colWidths[c]) colWidths[c] = Math.min(w, 320);
+        }
+      });
+
+      const totalWidth = colWidths.reduce((a, b) => a + b, 0);
+      const totalHeight = rows.length * rowHeight;
+
+      canvas.width = totalWidth * scale;
+      canvas.height = totalHeight * scale;
+      ctx.scale(scale, scale);
+
+      // White background
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, totalWidth, totalHeight);
+
+      // Table rows aur borders draw karna
+      rows.forEach((row, rIdx) => {
+        const y = rIdx * rowHeight;
+        if (rIdx === 0) {
+          ctx.fillStyle = "#f3f4f6";
+          ctx.fillRect(0, y, totalWidth, rowHeight);
+        }
+
+        let x = 0;
+        for (let c = 0; c < colCount; c++) {
+          const w = colWidths[c];
+          ctx.strokeStyle = "#d1d5db";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x, y, w, rowHeight);
+
+          ctx.fillStyle = "#111827";
+          ctx.font = rIdx === 0 ? boldFont : font;
+          ctx.textBaseline = "middle";
+          ctx.fillText(row[c] || "", x + padX, y + rowHeight / 2, w - padX * 2);
+
+          x += w;
+        }
+      });
+
+      canvas.style.display = "block";
+
+      // PNG file download trigger karna
+      canvas.toBlob((blob) => {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        statusEl.textContent = `Downloaded: ${fileName}`;
+      }, "image/png");
+    }
+  </script>
+</body>
+</html>
