@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Formatted Sheet to PNG</title>
+  <title>Google Drive & Sheet Exporter (PNG / JPG / JPEG / PDF)</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <style>
     body { font-family: system-ui, sans-serif; padding: 24px; color: #111827; background: #f9fafb; }
     .bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
@@ -15,14 +17,19 @@
 </head>
 <body>
   <div class="bar">
-    <div id="status">Step 1/3: Page start ho raha hai...</div>
-    <button id="dlBtn">Download PNG</button>
+    <div id="status">Step 1/3: File check ki ja rahi hai...</div>
+    <button id="dlBtn">Download File</button>
   </div>
   <img id="preview" alt="" style="display:none;" />
 
   <script>
-    // Apni Google Sheets API Key yahan paste karein (double quotes ke andar):
+    // Apni Google API Key yahan paste karein (double quotes ke andar):
     const API_KEY = "AIzaSyCcUooDjJiFsb1QzhcjBFoJKbkbVAx1ohE";
+
+    if (window.pdfjsLib) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    }
 
     const statusEl = document.getElementById("status");
     const dlBtn = document.getElementById("dlBtn");
@@ -33,108 +40,104 @@
     }
 
     window.onerror = function (msg, url, line) {
-      showError(`${msg} (Line ${line})`);
+      showError(`${msg} (Line${line})`);
     };
 
     const params = new URLSearchParams(window.location.search);
-    const sheetId = params.get("id");
+    const fileId = (params.get("id") || "").trim();
     let tab = params.get("tab") || "";
     const gid = params.get("gid") || "";
     const range = params.get("range") || "A1:L39";
     const showGridlines = params.get("gridlines") === "true";
     const fitMode = (params.get("fit") || "contain").toLowerCase(); // contain | stretch
 
-    // Zoom aur Resolution (Width x Height) parameters
+    // Page number for Docs, Slides, Drawings & PDFs (?page=1)
+    const pageParam = (params.get("page") || "").trim();
+    const reqPage = Math.max(1, parseInt(pageParam || "1", 10) || 1);
+
+    // Output Format (?format=png | jpg | jpeg | pdf)
+    const formatParam = (params.get("format") || params.get("ext") || params.get("type") || "png").toLowerCase().trim();
+    const ALLOWED_FORMATS = ["png", "jpg", "jpeg", "pdf"];
+
+    // Zoom & Resolution (Width x Height) - ek samay mein sirf ek
     const zoomParam = (params.get("zoom") || "").trim();
     const resParam = (params.get("res") || params.get("resolution") || "").trim();
 
-    // Max File Size in KB (?size=100)
-    const rawSizeKb = parseFloat(params.get("size") || params.get("kb") || params.get("max_kb") || "0");
-    const targetMaxKb = !isNaN(rawSizeKb) && rawSizeKb > 0 ? rawSizeKb : 0;
+    // Target Nearest File Size in KB (?size=100)
+    const rawSizeKb = parseFloat(params.get("size") || params.get("kb") || params.get("target_kb") || "0");
+    const targetKb = !isNaN(rawSizeKb) && rawSizeKb > 0 ? rawSizeKb : 0;
 
-    // Dynamic filename (?name_cell=A1 ya ?name=Report)
+    // Filename options (?name=CustomName ya Sheets ke liye ?name_cell=A1)
     const nameCell = (params.get("name_cell") || params.get("name_range") || "").trim();
-    const rawName = params.get("name") || `${tab || "Sheet"}_${range.replace(":", "-")}`;
-    let fileName = rawName.toLowerCase().endsWith(".png") ? rawName : `${rawName}.png`;
+    const userGivenName = (params.get("name") || "").trim();
+
+    function applyExtension(baseName, ext) {
+      const clean = String(baseName || "Drive_Export")
+        .trim()
+        .replace(/[\\/:*?"<>|]+/g, "_")
+        .replace(/\.(png|jpg|jpeg|pdf|docx|xlsx|pptx)$/i, "");
+      return `${clean \vert{}\vert{} "Drive_Export"}.${ext}`;
+    }
+
+    let fileName = applyExtension(userGivenName || "Drive_Export", ALLOWED_FORMATS.includes(formatParam) ? formatParam : "png");
 
     function parseColor(c, fallback) {
       if (!c) return fallback;
       const r = Math.round((c.red || 0) * 255);
       const g = Math.round((c.green || 0) * 255);
       const b = Math.round((c.blue || 0) * 255);
-      return `rgb(${r}, ${g}, ${b})`;
-    }
-
-    function getBorderWidth(style) {
-      if (style === "SOLID_MEDIUM") return 2;
-      if (style === "SOLID_THICK" || style === "DOUBLE") return 3;
-      return 1;
-    }
-
-    function drawBorderSide(ctx, border, x1, y1, x2, y2) {
-      if (!border || !border.style || border.style === "NONE") return;
-      ctx.save();
-      ctx.strokeStyle = parseColor(border.colorStyle?.rgbColor || border.color, "#000000");
-      ctx.lineWidth = getBorderWidth(border.style);
-      if (border.style === "DASHED") ctx.setLineDash([5, 3]);
-      else if (border.style === "DOTTED") ctx.setLineDash([2, 2]);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    function wrapTextLines(ctx, text, maxWidth, shouldWrap) {
-      const paragraphs = String(text).split("\n");
-      if (!shouldWrap) return paragraphs;
-      const lines = [];
-      for (const para of paragraphs) {
-        const words = para.split(" ");
-        let current = "";
-        for (const word of words) {
-          const test = current ? current + " " + word : word;
-          if (ctx.measureText(test).width <= maxWidth || !current) {
-            current = test;
-          } else {
-            lines.push(current);
-            current = word;
-          }
+      return `rgb(${r},${g}, ${b})`; }  function getBorderWidth(style) { if (style === "SOLID_MEDIUM") return 2; if (style === "SOLID_THICK" \vert{}\vert{} style === "DOUBLE") return 3; return 1; }  function drawBorderSide(ctx, border, x1, y1, x2, y2) { if (!border \vert{}\vert{} !border.style \vert{}\vert{} border.style === "NONE") return; ctx.save(); ctx.strokeStyle = parseColor(border.colorStyle?.rgbColor \vert{}\vert{} border.color, "#000000"); ctx.lineWidth = getBorderWidth(border.style); if (border.style === "DASHED") ctx.setLineDash([5, 3]); else if (border.style === "DOTTED") ctx.setLineDash([2, 2]); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.restore(); }  function wrapTextLines(ctx, text, maxWidth, shouldWrap) { const paragraphs = String(text).split("\n"); if (!shouldWrap) return paragraphs; const lines = []; for (const para of paragraphs) { const words = para.split(" "); let current = ""; for (const word of words) { const test = current ? current + " " + word : word; if (ctx.measureText(test).width <= maxWidth \vert{}\vert{} !current) { current = test; } else { lines.push(current); current = word; } } lines.push(current); } return lines; }  async function fetchJsonWithTimeout(url, ms = 15000) { const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), ms); try { const res = await fetch(url, { signal: controller.signal }); return await res.json(); } finally { clearTimeout(timer); } }  async function fetchBinaryWithTimeout(url, ms = 25000) { const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), ms); try { const res = await fetch(url, { signal: controller.signal }); if (!res.ok) { let errMsg = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            if (errJson?.error?.message) errMsg = errJson.error.message;
+          } catch (_) {}
+          throw new Error(errMsg);
         }
-        lines.push(current);
-      }
-      return lines;
-    }
-
-    async function fetchWithTimeout(url, ms = 15000) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), ms);
-      try {
-        const res = await fetch(url, { signal: controller.signal });
-        return await res.json();
+        return await res.arrayBuffer();
       } finally {
         clearTimeout(timer);
       }
     }
 
-    function canvasToBlob(canvas) {
-      return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    function canvasToBlob(canvas, mime = "image/png", quality) {
+      return new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
     }
 
-    function quantizeCanvas(canvas, step = 20) {
-      const ctx = canvas.getContext("2d");
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const d = imgData.data;
-      for (let i = 0; i < d.length; i += 4) {
-        for (let c = 0; c < 3; c++) {
-          const v = d[i + c];
-          if (v >= 244) d[i + c] = 255;
-          else if (v <= 12) d[i + c] = 0;
-          else d[i + c] = Math.min(255, Math.round(v / step) * step);
+    function cloneAndQuantize(sourceCanvas, step) {
+      const copy = document.createElement("canvas");
+      copy.width = sourceCanvas.width;
+      copy.height = sourceCanvas.height;
+      const ctx = copy.getContext("2d");
+      ctx.drawImage(sourceCanvas, 0, 0);
+
+      if (step > 0) {
+        const imgData = ctx.getImageData(0, 0, copy.width, copy.height);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          for (let c = 0; c < 3; c++) {
+            const v = d[i + c];
+            if (v >= 244) d[i + c] = 255;
+            else if (v <= 12) d[i + c] = 0;
+            else d[i + c] = Math.min(255, Math.round(v / step) * step);
+          }
+          d[i + 3] = 255;
         }
-        d[i + 3] = 255;
+        ctx.putImageData(imgData, 0, 0);
       }
-      ctx.putImageData(imgData, 0, 0);
+      return copy;
+    }
+
+    function resizeCanvas(sourceCanvas, targetW, targetH) {
+      const out = document.createElement("canvas");
+      out.width = Math.max(1, Math.round(targetW));
+      out.height = Math.max(1, Math.round(targetH));
+      const ctx = out.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(sourceCanvas, 0, 0, out.width, out.height);
+      return out;
     }
 
     function applyExactResolution(sourceCanvas, reqWidth, reqHeight) {
@@ -157,347 +160,244 @@
         const offsetY = Math.floor((reqHeight - drawH) / 2);
         oCtx.drawImage(sourceCanvas, offsetX, offsetY, drawW, drawH);
       }
-
       return outCanvas;
     }
 
-    async function buildFinalBlob(baseCanvas) {
-      let workCanvas = baseCanvas;
-      let blob = await canvasToBlob(workCanvas);
-      if (!blob) throw new Error("PNG blob nahi ban paaya.");
-
-      if (targetMaxKb > 0 && blob.size > targetMaxKb * 1024) {
-        quantizeCanvas(workCanvas, 20);
-        blob = await canvasToBlob(workCanvas);
-
-        let attempts = 0;
-        while (blob.size > targetMaxKb * 1024 && attempts < 10 && workCanvas.width > 120) {
-          attempts++;
-          const nextW = Math.round(workCanvas.width * 0.84);
-          const nextH = Math.round(workCanvas.height * 0.84);
-          const scaled = document.createElement("canvas");
-          scaled.width = nextW;
-          scaled.height = nextH;
-          const sCtx = scaled.getContext("2d");
-          sCtx.imageSmoothingEnabled = true;
-          sCtx.imageSmoothingQuality = "medium";
-          sCtx.drawImage(workCanvas, 0, 0, nextW, nextH);
-
-          quantizeCanvas(scaled, 24);
-          workCanvas = scaled;
-          blob = await canvasToBlob(workCanvas);
-        }
+    function buildPdfBlobFromCanvases(canvases, jpegQuality = 0.92) {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        throw new Error("PDF library load nahi hui. Internet connection check karein.");
       }
+      const { jsPDF } = window.jspdf;
+      let doc = null;
 
-      return { blob, finalW: workCanvas.width, finalH: workCanvas.height };
+      canvases.forEach((canvas, idx) => {
+        const wPt = Math.max(50, canvas.width * 0.75);
+        const hPt = Math.max(50, canvas.height * 0.75);
+        const orientation = wPt >= hPt ? "landscape" : "portrait";
+
+        if (idx === 0) {
+          doc = new jsPDF({ orientation, unit: "pt", format: [wPt, hPt], compress: true });
+        } else {
+          doc.addPage([wPt, hPt], orientation);
+        }
+
+        const imgData = canvas.toDataURL("image/jpeg", jpegQuality);
+        doc.addImage(imgData, "JPEG", 0, 0, wPt, hPt, undefined, "FAST");
+      });
+
+      return doc.output("blob");
     }
 
-    async function renderFormattedSheet() {
-      // Mutual exclusivity check: Ek samay mein sirf zoom YA res
-      if (zoomParam && resParam) {
-        showError("Ek samay mein sirf ek hi use karein — ya toh 'zoom=' (jaise zoom=2.5) ya phir 'res=' (jaise res=1000x900), dono ek saath nahi.");
-        return;
-      }
+    // Export any single/multi canvas set into PNG, JPG, JPEG, or PDF with optional nearest targetKb
+    async function exportCanvasesToTarget(canvases, mode, reqZoom, reqWidth, reqHeight) {
+      const primaryCanvas = canvases[0];
+      let finalBlob = null;
+      let previewBlob = null;
+      let finalW = primaryCanvas.width;
+      let finalH = primaryCanvas.height;
 
-      let mode = "zoom";
-      let reqZoom = 2.5;
-      let reqWidth = 0;
-      let reqHeight = 0;
+      // FORMAT 1: JPEG / JPG
+      if (formatParam === "jpg" || formatParam === "jpeg") {
+        if (targetKb > 0) {
+          const targetBytes = targetKb * 1024;
+          let best = null;
+          const record = (b, w, h) => {
+            const diff = Math.abs(b.size - targetBytes);
+            if (!best || diff < best.diff) best = { blob: b, w, h, diff };
+          };
 
-      if (zoomParam) {
-        const z = parseFloat(zoomParam);
-        if (isNaN(z) || /[xX*×]/.test(zoomParam) || z < 0.3 || z > 6) {
-          showError("Galat zoom value. 'zoom=' mein 0.3 se 6 tak number daalein (jaise zoom=2.5). Width×Height ke liye 'res=1000x900' use karein.");
-          return;
-        }
-        mode = "zoom";
-        reqZoom = z;
-      } else if (resParam) {
-        const dimMatch = resParam.match(/^(\d+)\s*[xX*×]\s*(\d+)$/);
-        if (!dimMatch) {
-          showError("Galat res format. 'res=' mein Width×Height daalein (jaise res=1000x900). Zoom ke liye 'zoom=2.5' use karein.");
-          return;
-        }
-        reqWidth = parseInt(dimMatch[1], 10);
-        reqHeight = parseInt(dimMatch[2], 10);
-        if (reqWidth < 50 || reqWidth > 8000 || reqHeight < 50 || reqHeight > 8000) {
-          showError("Width aur Height 50 se 8000 pixels ke beech honi chahiye.");
-          return;
-        }
-        mode = "res";
-      }
-
-      if (!sheetId) {
-        showError("URL mein ?id=SHEET_ID missing hai.");
-        return;
-      }
-      if (!API_KEY || API_KEY.includes("YAHAN_APNI_API_KEY")) {
-        showError("Code mein apni Google Sheets API Key paste karein.");
-        return;
-      }
-
-      try {
-        if (!tab) {
-          statusEl.textContent = "Step 1/3: Tab ka naam dhunda ja raha hai...";
-          const metaJson = await fetchWithTimeout(
-            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(sheetId,title)&key=${encodeURIComponent(API_KEY)}`
-          );
-          if (metaJson.error) throw new Error(metaJson.error.message);
-          const sheets = metaJson.sheets || [];
-          const matched = gid !== "" ? sheets.find(s => String(s.properties.sheetId) === String(gid)) : sheets[0];
-          if (!matched) throw new Error("Diya gaya GID sheet mein nahi mila.");
-          tab = matched.properties.title;
-        }
-
-        statusEl.textContent = `Step 2/3: "${tab}" (${range}) ka data aur format aa raha hai...`;
-        const safeTab = `'${tab.replace(/'/g, "''")}'!${range}`;
-        let rangesQuery = `ranges=${encodeURIComponent(safeTab)}`;
-
-        let safeNameRange = "";
-        if (nameCell) {
-          if (nameCell.includes("!")) {
-            const bangIdx = nameCell.indexOf("!");
-            const nTab = nameCell.slice(0, bangIdx).replace(/^'|'$/g, "");
-            const nRef = nameCell.slice(bangIdx + 1);
-            safeNameRange = `'${nTab.replace(/'/g, "''")}'!${nRef}`;
-          } else {
-            safeNameRange = `'${tab.replace(/'/g, "''")}'!${nameCell}`;
+          let lowQ = 0.05, highQ = 1.0;
+          for (let i = 0; i < 10; i++) {
+            const midQ = Number(((lowQ + highQ) / 2).toFixed(3));
+            const b = await canvasToBlob(primaryCanvas, "image/jpeg", midQ);
+            record(b, primaryCanvas.width, primaryCanvas.height);
+            if (Math.abs(b.size - targetBytes) <= targetBytes * 0.03) break;
+            if (b.size > targetBytes) highQ = midQ;
+            else lowQ = midQ;
           }
-          rangesQuery += `&ranges=${encodeURIComponent(safeNameRange)}`;
+
+          if (best.blob.size > targetBytes * 1.08) {
+            let lowS = 0.2, highS = 1.0;
+            for (let i = 0; i < 8; i++) {
+              const midS = (lowS + highS) / 2;
+              const scaled = resizeCanvas(primaryCanvas, primaryCanvas.width * midS, primaryCanvas.height * midS);
+              const b = await canvasToBlob(scaled, "image/jpeg", 0.35);
+              record(b, scaled.width, scaled.height);
+              if (Math.abs(b.size - targetBytes) <= targetBytes * 0.04) break;
+              if (b.size > targetBytes) highS = midS;
+              else lowS = midS;
+            }
+          }
+
+          finalBlob = best.blob;
+          previewBlob = best.blob;
+          finalW = best.w;
+          finalH = best.h;
+        } else {
+          finalBlob = await canvasToBlob(primaryCanvas, "image/jpeg", 0.92);
+          previewBlob = finalBlob;
         }
+      }
 
-        const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?includeGridData=true&${rangesQuery}&key=${encodeURIComponent(API_KEY)}`;
+      // FORMAT 2: PDF
+      else if (formatParam === "pdf") {
+        if (targetKb > 0) {
+          const targetBytes = targetKb * 1024;
+          let best = null;
+          const record = (pdfB, imgB, w, h) => {
+            const diff = Math.abs(pdfB.size - targetBytes);
+            if (!best || diff < best.diff) best = { pdfBlob: pdfB, imgBlob: imgB, w, h, diff };
+          };
 
-        const data = await fetchWithTimeout(url);
-        if (data.error) throw new Error(data.error.message);
+          let lowQ = 0.05, highQ = 0.98;
+          for (let i = 0; i < 9; i++) {
+            const midQ = Number(((lowQ + highQ) / 2).toFixed(3));
+            const pdfB = buildPdfBlobFromCanvases(canvases, midQ);
+            const imgB = await canvasToBlob(primaryCanvas, "image/jpeg", midQ);
+            record(pdfB, imgB, primaryCanvas.width, primaryCanvas.height);
+            if (Math.abs(pdfB.size - targetBytes) <= targetBytes * 0.04) break;
+            if (pdfB.size > targetBytes) highQ = midQ;
+            else lowQ = midQ;
+          }
 
-        const sheetObj = data.sheets?.[0];
-        const grid = sheetObj?.data?.[0];
-        if (!grid) throw new Error("Selected range ka data nahi mila.");
+          if (best.pdfBlob.size > targetBytes * 1.08) {
+            let lowS = 0.2, highS = 1.0;
+            for (let i = 0; i < 8; i++) {
+              const midS = (lowS + highS) / 2;
+              const scaledSet = canvases.map(c => resizeCanvas(c, c.width * midS, c.height * midS));
+              const pdfB = buildPdfBlobFromCanvases(scaledSet, 0.35);
+              const imgB = await canvasToBlob(scaledSet[0], "image/jpeg", 0.35);
+              record(pdfB, imgB, scaledSet[0].width, scaledSet[0].height);
+              if (Math.abs(pdfB.size - targetBytes) <= targetBytes * 0.04) break;
+              if (pdfB.size > targetBytes) highS = midS;
+              else lowS = midS;
+            }
+          }
 
-        if (safeNameRange) {
-          const nameGrid = data.sheets.length > 1
-            ? data.sheets[1]?.data?.[0]
-            : sheetObj?.data?.[1];
+          finalBlob = best.pdfBlob;
+          previewBlob = best.imgBlob;
+          finalW = best.w;
+          finalH = best.h;
+        } else {
+          finalBlob = buildPdfBlobFromCanvases(canvases, 0.95);
+          previewBlob = await canvasToBlob(primaryCanvas, "image/png");
+        }
+      }
 
-          if (nameGrid?.rowData) {
-            const parts = [];
-            for (const r of nameGrid.rowData) {
-              for (const c of (r.values || [])) {
-                if (c?.formattedValue !== undefined && c?.formattedValue !== null) {
-                  const val = String(c.formattedValue).trim();
-                  if (val) parts.push(val);
-                }
+      // FORMAT 3: PNG
+      else {
+        if (targetKb > 0) {
+          const targetBytes = targetKb * 1024;
+          let best = null;
+          const record = (b, w, h) => {
+            const diff = Math.abs(b.size - targetBytes);
+            if (!best || diff < best.diff) best = { blob: b, w, h, diff };
+          };
+
+          const cleanBlob = await canvasToBlob(primaryCanvas, "image/png");
+          record(cleanBlob, primaryCanvas.width, primaryCanvas.height);
+
+          if (cleanBlob.size > targetBytes * 1.05) {
+            for (const qStep of [10, 18, 28, 40]) {
+              const qCanvas = cloneAndQuantize(primaryCanvas, qStep);
+              const qBlob = await canvasToBlob(qCanvas, "image/png");
+              record(qBlob, qCanvas.width, qCanvas.height);
+            }
+
+            if (best.blob.size > targetBytes * 1.08) {
+              let low = 0.15, high = 1.0;
+              for (let i = 0; i < 9; i++) {
+                const mid = (low + high) / 2;
+                const scaled = resizeCanvas(primaryCanvas, primaryCanvas.width * mid, primaryCanvas.height * mid);
+                const qScaled = cloneAndQuantize(scaled, 20);
+                const b = await canvasToBlob(qScaled, "image/png");
+                record(b, qScaled.width, qScaled.height);
+                if (Math.abs(b.size - targetBytes) <= targetBytes * 0.04) break;
+                if (b.size > targetBytes) high = mid;
+                else low = mid;
               }
             }
-            if (parts.length > 0) {
-              const cleanCellName = parts.join("_").replace(/[\\/:*?"<>|]+/g, "_");
-              fileName = cleanCellName.toLowerCase().endsWith(".png") ? cleanCellName : `${cleanCellName}.png`;
-            }
           }
+
+          finalBlob = best.blob;
+          previewBlob = best.blob;
+          finalW = best.w;
+          finalH = best.h;
+        } else {
+          finalBlob = await canvasToBlob(primaryCanvas, "image/png");
+          previewBlob = finalBlob;
         }
-
-        statusEl.textContent = "Step 3/3: PNG image render ho rahi hai...";
-
-        const startRow = grid.startRow || 0;
-        const startCol = grid.startColumn || 0;
-        const rowMeta = grid.rowMetadata || [];
-        const colMeta = grid.columnMetadata || [];
-        const rowData = grid.rowData || [];
-
-        const numRows = rowMeta.length || rowData.length;
-        const numCols = colMeta.length || Math.max(...rowData.map(r => (r.values || []).length), 1);
-
-        if (numRows === 0 || numCols === 0) {
-          throw new Error("Range khaali hai.");
-        }
-
-        const colWidths = Array.from({ length: numCols }, (_, i) => colMeta[i]?.pixelSize || 100);
-        const rowHeights = Array.from({ length: numRows }, (_, i) => rowMeta[i]?.pixelSize || 21);
-
-        const colX = [0];
-        for (let c = 0; c < numCols; c++) colX.push(colX[c] + colWidths[c]);
-
-        const rowY = [0];
-        for (let r = 0; r < numRows; r++) rowY.push(rowY[r] + rowHeights[r]);
-
-        const totalW = colX[numCols];
-        const totalH = rowY[numRows];
-
-        let baseScale = reqZoom;
-        if (mode === "res") {
-          const neededW = reqWidth / totalW;
-          const neededH = reqHeight / totalH;
-          baseScale = Math.min(Math.max(neededW, neededH, 1.5), 4);
-        }
-
-        const merges = (sheetObj.merges || []).map(m => ({
-          r1: m.startRowIndex - startRow,
-          r2: m.endRowIndex - startRow,
-          c1: m.startColumnIndex - startCol,
-          c2: m.endColumnIndex - startCol
-        })).filter(m => m.r2 > 0 && m.r1 < numRows && m.c2 > 0 && m.c1 < numCols);
-
-        const mergeMap = new Map();
-        merges.forEach((m, idx) => {
-          for (let r = Math.max(0, m.r1); r < Math.min(numRows, m.r2); r++) {
-            for (let c = Math.max(0, m.c1); c < Math.min(numCols, m.c2); c++) {
-              mergeMap.set(`${r},${c}`, { ...m, idx, isOrigin: r === m.r1 && c === m.c1 });
-            }
-          }
-        });
-
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil(totalW * baseScale);
-        canvas.height = Math.ceil(totalH * baseScale);
-        const ctx = canvas.getContext("2d");
-        ctx.scale(baseScale, baseScale);
-
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, totalW, totalH);
-
-        for (let r = 0; r < numRows; r++) {
-          const vals = rowData[r]?.values || [];
-          for (let c = 0; c < numCols; c++) {
-            const merge = mergeMap.get(`${r},${c}`);
-            if (merge && !merge.isOrigin) continue;
-
-            const cell = vals[c] || {};
-            const ef = cell.effectiveFormat || {};
-            const bg = parseColor(ef.backgroundColorStyle?.rgbColor || ef.backgroundColor, "#ffffff");
-
-            const rEnd = merge ? Math.min(numRows, merge.r2) : r + 1;
-            const cEnd = merge ? Math.min(numCols, merge.c2) : c + 1;
-            const x = colX[c], y = rowY[r];
-            const w = colX[cEnd] - x, h = rowY[rEnd] - y;
-
-            ctx.fillStyle = bg;
-            ctx.fillRect(x, y, w, h);
-
-            if (showGridlines) {
-              ctx.strokeStyle = "#e5e7eb";
-              ctx.lineWidth = 0.75;
-              ctx.strokeRect(x, y, w, h);
-            }
-          }
-        }
-
-        for (let r = 0; r < numRows; r++) {
-          const vals = rowData[r]?.values || [];
-          for (let c = 0; c < numCols; c++) {
-            const cell = vals[c] || {};
-            const borders = cell.effectiveFormat?.borders;
-            if (!borders) continue;
-
-            const merge = mergeMap.get(`${r},${c}`);
-            const x1 = colX[c], x2 = colX[c + 1];
-            const y1 = rowY[r], y2 = rowY[r + 1];
-
-            if (!merge || r === merge.r1) drawBorderSide(ctx, borders.top, x1, y1, x2, y1);
-            if (!merge || r === merge.r2 - 1) drawBorderSide(ctx, borders.bottom, x1, y2, x2, y2);
-            if (!merge || c === merge.c1) drawBorderSide(ctx, borders.left, x1, y1, x1, y2);
-            if (!merge || c === merge.c2 - 1) drawBorderSide(ctx, borders.right, x2, y1, x2, y2);
-          }
-        }
-
-        for (let r = 0; r < numRows; r++) {
-          const vals = rowData[r]?.values || [];
-          for (let c = 0; c < numCols; c++) {
-            const merge = mergeMap.get(`${r},${c}`);
-            if (merge && !merge.isOrigin) continue;
-
-            const cell = vals[c] || {};
-            const text = cell.formattedValue;
-            if (text === undefined || text === null || text === "") continue;
-
-            const ef = cell.effectiveFormat || {};
-            const tf = ef.textFormat || {};
-            const fontSizePx = Math.round((tf.fontSize || 10) * 1.333);
-            const fontFamily = tf.fontFamily || "Arial";
-            const fontStyle = `${tf.italic ? "italic " : ""}${tf.bold ? "bold " : ""}${fontSizePx}px "${fontFamily}", sans-serif`;
-            const textColor = parseColor(tf.foregroundColorStyle?.rgbColor || tf.foregroundColor, "#000000");
-
-            const rEnd = merge ? Math.min(numRows, merge.r2) : r + 1;
-            const cEnd = merge ? Math.min(numCols, merge.c2) : c + 1;
-            const x = colX[c], y = rowY[r];
-            const w = colX[cEnd] - x, h = rowY[rEnd] - y;
-
-            const hAlign = ef.horizontalAlignment || (cell.effectiveValue?.numberValue !== undefined ? "RIGHT" : "LEFT");
-            const vAlign = ef.verticalAlignment || "BOTTOM";
-            const shouldWrap = ef.wrapStrategy === "WRAP";
-            const padX = 5, padY = 3;
-
-            ctx.save();
-            if (ef.wrapStrategy !== "OVERFLOW_CELL") {
-              ctx.beginPath();
-              ctx.rect(x, y, w, h);
-              ctx.clip();
-            }
-
-            ctx.font = fontStyle;
-            ctx.fillStyle = textColor;
-
-            const lines = wrapTextLines(ctx, text, Math.max(10, w - padX * 2), shouldWrap);
-            const lineHeight = fontSizePx * 1.25;
-            const blockHeight = lines.length * lineHeight;
-
-            let startTextY;
-            if (vAlign === "TOP") startTextY = y + padY + fontSizePx * 0.85;
-            else if (vAlign === "MIDDLE") startTextY = y + (h - blockHeight) / 2 + fontSizePx * 0.85;
-            else startTextY = y + h - padY - blockHeight + fontSizePx * 0.85;
-
-            lines.forEach((line, idx) => {
-              const lineWidth = ctx.measureText(line).width;
-              let textX;
-              if (hAlign === "CENTER") textX = x + (w - lineWidth) / 2;
-              else if (hAlign === "RIGHT") textX = x + w - padX - lineWidth;
-              else textX = x + padX;
-
-              const drawY = startTextY + idx * lineHeight;
-              ctx.fillText(line, textX, drawY);
-
-              if (tf.underline) ctx.fillRect(textX, drawY + 2, lineWidth, 1);
-              if (tf.strikethrough) ctx.fillRect(textX, drawY - fontSizePx * 0.3, lineWidth, 1);
-            });
-
-            ctx.restore();
-          }
-        }
-
-        const processedCanvas = mode === "res"
-          ? applyExactResolution(canvas, reqWidth, reqHeight)
-          : canvas;
-
-        const { blob, finalW, finalH } = await buildFinalBlob(processedCanvas);
-        const sizeKb = (blob.size / 1024).toFixed(1);
-        const downloadUrl = URL.createObjectURL(blob);
-
-        const preview = document.getElementById("preview");
-        preview.src = downloadUrl;
-        preview.style.display = "block";
-
-        const triggerDownload = () => {
-          const link = document.createElement("a");
-          link.href = downloadUrl;
-          link.download = fileName;
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-        };
-
-        dlBtn.style.display = "inline-block";
-        dlBtn.onclick = triggerDownload;
-        requestAnimationFrame(() => setTimeout(triggerDownload, 120));
-
-        const modeTag = mode === "zoom" ? `Zoom ${reqZoom}x` : "Exact Res";
-        const limitTag = targetMaxKb > 0 ? ` / Max ${targetMaxKb} KB` : "";
-        statusEl.textContent = `Downloaded: ${fileName} (${finalW}×${finalH} px | ${modeTag} | ${sizeKb} KB${limitTag})`;
-      } catch (err) {
-        showError(err.name === "AbortError" ? "Request timeout (15s) - internet ya API key check karein." : err.message);
       }
+
+      return { finalBlob, previewBlob, finalW, finalH };
     }
 
-    renderFormattedSheet();
-  </script>
-</body>
-</html>
+    function finishDownload(finalBlob, previewBlob, finalW, finalH, mode, reqZoom, extraNote = "") {
+      const upperFmt = formatParam.toUpperCase();
+      const sizeKb = (finalBlob.size / 1024).toFixed(1);
+      const downloadUrl = URL.createObjectURL(finalBlob);
+      const previewUrl = URL.createObjectURL(previewBlob);
+
+      const preview = document.getElementById("preview");
+      preview.src = previewUrl;
+      preview.style.display = "block";
+
+      const triggerDownload = () => {
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      };
+
+      dlBtn.textContent = `Download ${upperFmt}`; dlBtn.style.display = "inline-block"; dlBtn.onclick = triggerDownload; requestAnimationFrame(() => setTimeout(triggerDownload, 120));  const targetTag = targetKb > 0 ? ` / Target ~${targetKb} KB` : "";
+      const modeTag = mode === "res" ? "Exact Res" : (mode === "zoom" ? `Zoom ${reqZoom}x` : "Auto"); const noteTag = extraNote ? ` \vert{} ${extraNote}` : "";
+      statusEl.textContent = `Downloaded: ${fileName} (${upperFmt} | ${finalW}×${finalH} px | ${modeTag} \vert{}${sizeKb} KB${targetTag}${noteTag})`;
+    }
+
+    // =========================================================
+    // HANDLER A: GOOGLE SHEETS (Exact Cell Formatting + Range)
+    // =========================================================
+    async function handleGoogleSheet(mode, reqZoom, reqWidth, reqHeight, driveTitle) {
+      if (!tab) {
+        statusEl.textContent = "Step 2/3: Sheet tab dhunda ja raha hai...";
+        const metaJson = await fetchJsonWithTimeout(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(fileId)}?fields=properties.title,sheets.properties(sheetId,title)&key=${encodeURIComponent(API_KEY)}`
+        );
+        if (metaJson.error) throw new Error(metaJson.error.message);
+        if (!driveTitle && metaJson.properties?.title) {
+          driveTitle = metaJson.properties.title;
+        }
+        const sheets = metaJson.sheets || [];
+        const matched = gid !== "" ? sheets.find(s => String(s.properties.sheetId) === String(gid)) : sheets[0];
+        if (!matched) throw new Error("Diya gaya GID sheet mein nahi mila.");
+        tab = matched.properties.title;
+      }
+
+      if (!userGivenName) {
+        fileName = applyExtension(driveTitle ? `${driveTitle}_${tab}` : `${tab}_${range.replace(":", "-")}`, formatParam);
+      }
+
+      statusEl.textContent = `Step 2/3: "${tab}" (${range}) ka data aur format aa raha hai...`;
+      const safeTab = `'${tab.replace(/'/g, "''")}'!${range}`;
+      let rangesQuery = `ranges=${encodeURIComponent(safeTab)}`;  let safeNameRange = ""; if (nameCell) { if (nameCell.includes("!")) { const bangIdx = nameCell.indexOf("!"); const nTab = nameCell.slice(0, bangIdx).replace(/^'\vert{}'$/g, ""); const nRef = nameCell.slice(bangIdx + 1); safeNameRange = `'${nTab.replace(/'/g, "''")}'!${nRef}`; } else { safeNameRange = `'${tab.replace(/'/g, "''")}'!${nameCell}`; } rangesQuery += `&ranges=${encodeURIComponent(safeNameRange)}`;
+      }
+
+      const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(fileId)}?includeGridData=true&${rangesQuery}&key=${encodeURIComponent(API_KEY)}`; const data = await fetchJsonWithTimeout(url); if (data.error) throw new Error(data.error.message);  const sheetObj = data.sheets?.[0]; const grid = sheetObj?.data?.[0]; if (!grid) throw new Error("Selected range ka data nahi mila.");  if (safeNameRange) { const nameGrid = data.sheets.length > 1 ? data.sheets[1]?.data?.[0] : sheetObj?.data?.[1]; if (nameGrid?.rowData) { const parts = []; for (const r of nameGrid.rowData) { for (const c of (r.values \vert{}\vert{} [])) { if (c?.formattedValue !== undefined && c?.formattedValue !== null) { const val = String(c.formattedValue).trim(); if (val) parts.push(val); } } } if (parts.length > 0) { fileName = applyExtension(parts.join("_"), formatParam); } } }  statusEl.textContent = `Step 3/3: ${formatParam.toUpperCase()} taiyar ho rahi hai...`;
+
+      const startRow = grid.startRow || 0;
+      const startCol = grid.startColumn || 0;
+      const rowMeta = grid.rowMetadata || [];
+      const colMeta = grid.columnMetadata || [];
+      const rowData = grid.rowData || [];
+
+      const numRows = rowMeta.length || rowData.length;
+      const numCols = colMeta.length || Math.max(...rowData.map(r => (r.values || []).length), 1);
+      if (numRows === 0 || numCols === 0) throw new Error("Range khaali hai.");
+
+      const colWidths = Array.from({ length: numCols }, (_, i) => colMeta[i]?.pixelSize || 100);
+      const rowHeights = Array.from({ length: numRows }, (_, i) => rowMeta[i]?.pixelSize || 21);
+
+      const colX = [0];
+      for (let c = 0
